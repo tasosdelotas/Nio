@@ -180,6 +180,17 @@ if command -v notify-send >/dev/null 2>&1; then
   notify-send "Nio Uninstalled" "Nio has been completely removed from your system."
 fi
 
+echo ""
+echo "========================================"
+echo "  Nio Uninstalled"
+echo "========================================"
+echo ""
 echo "✓ Nio has been completely uninstalled."
 echo "  (Note: voice/TTS settings saved in your browser's profile remain — clear the"
 echo "   site data for http://127.0.0.1:8791 in your browser if you want those gone too.)"
+echo ""
+
+# Pause if running from a terminal so the user can see the completion message
+if [ -t 1 ]; then
+  read -p "Press Enter to close this window..."
+fi

@@ -18,7 +18,9 @@
       "read",
       "web_search",
       "web_fetch",
-      "memory_note"
+      "memory_add",
+      "memory_search",
+      "recall"
     ]
   },
   "windowSize": {

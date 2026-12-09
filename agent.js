@@ -347,29 +347,65 @@ async function toolWebFetch(args) {
   return await webFetch(u);
 }
 
-// memory_note: record a durable fact about the USER in memory.md (the human-
-// readable profile). Use when you learn something lasting — their name, where
-// they live, their PC specs, family, habits, a rule they've set for you, music,
-// sports, etc. This is what makes Nio remember them across every session.
-async function toolMemoryNote(args, userProfile) {
-  if (!userProfile) return 'Profile memory is unavailable.';
-  const text = args.text || args.fact || args.content;
-  if (!text || !String(text).trim()) return 'Error: "text" (the durable fact about the user) is required.';
+// memory_add: save a fact to the memory archive (archive.jsonl)
+async function toolMemoryAdd(args, memory) {
+  if (!memory) return 'Memory is unavailable.';
+  const text = args.text || args.content;
+  if (!text) return 'Error: "text" required.';
   try {
-    // Append-only on purpose: a single-fact replace could wipe the whole
-    // profile (the app's one promise is that Nio remembers the user).
-    const r = userProfile.note(String(text));
-    return r.ok
-      ? `Remembered for next time: ${String(text).trim()}. (Saved to your profile, memory.md.)`
-      : `Profile error: ${r.error}`;
-  } catch (err) { return `Profile error: ${err.message}`; }
+    const entry = memory.save({
+      type: args.type || 'fact',
+      content: text,
+      tags: args.tags || [],
+      importance: args.importance || 5
+    });
+    return `Saved memory ${entry.id}: ${entry.content}`;
+  } catch (err) { return `Memory error: ${err.message}`; }
+}
+
+// memory_search: search local long-term memory
+async function toolMemorySearch(args, memory) {
+  if (!memory) return 'Memory is unavailable.';
+  const q = args.query || '';
+  try {
+    const lim = Math.min(Math.max(1, Number(args.limit) || 5), 20);
+    const results = memory.search(q, lim);
+    if (!results.length) return 'No matching memories found.';
+    return results.map((m, i) => `${i + 1}. [${m.id}] ${m.content}${m.tags.length ? ` (${m.tags.join(', ')})` : ''}`).join('\n');
+  } catch (err) { return `Memory error: ${err.message}`; }
+}
+
+// recall: keyword-search across ALL past memories
+async function toolRecall(args, memory) {
+  if (!memory) return 'Recall is unavailable (no memory archive).';
+  const q = args.query || args.q || '';
+  if (!q || !q.trim()) return 'Error: "query" required for recall.';
+  try {
+    // Search the archive for matching memories
+    const all = memory.search(q, 50);
+    const lim = Math.min(Math.max(1, Number(args.limit) || 8), 50);
+    const results = all.slice(0, lim);
+    if (!all.length) return `No memories matched "${q}". Try a single short keyword (one word, e.g. a name or topic) — short queries match more. If several different keywords all return nothing, the topic may simply not be in the archive — say so honestly.`;
+    const fmt = (t) => (t.length > 400 ? t.slice(0, 400) + ' …' : t);
+    const parts = [];
+    for (const m of results) {
+      const d = m.timestamp ? m.timestamp.slice(0, 10) : '?';
+      const tags = m.tags && m.tags.length ? ` (${m.tags.join(', ')})` : '';
+      parts.push(`[${d}]${tags} ${fmt(m.content)}`);
+    }
+    const more = all.length > results.length ? ` (${all.length} matched in total — showing top ${results.length})` : '';
+    return `"${q}" matched ${all.length} memor${all.length === 1 ? 'y' : 'ies'}${more}.\n\n` + parts.join('\n') +
+      '\n\n(These are the top matches for ONE keyword. If the user asked about a whole topic or "everything I told you", run recall again for each sub-topic and combine the results before answering.)';
+  } catch (err) { return `Recall error: ${err.message}`; }
 }
 
 const TOOL_MAP = {
   read: toolRead,
   web_search: toolWebSearch,
   web_fetch: toolWebFetch,
-  memory_note: toolMemoryNote,
+  memory_add: toolMemoryAdd,
+  memory_search: toolMemorySearch,
+  recall: toolRecall,
 };
 
 // ── Tool-call text leak guard ──────────────────────────────────────
@@ -496,7 +532,9 @@ export class Agent {
     this.maxTokens = opts.maxTokens || 8192;
     this.messages = [];
     this.workspace = opts.workspace || process.cwd();
-    this.userProfile = opts.userProfile || null;  // memory.md — durable user profile
+    this.userProfile = opts.userProfile || null;  // profile text from archive
+    this.memory = opts.memory || null;  // MemoryManager instance for archive.jsonl
+    this._onProfileChanged = opts.onProfileChanged || null;  // callback after memory_add
     this.ui = opts.ui;
     this._abort = null;
     // The system prompt is fully defined by the user in config.json.
@@ -506,6 +544,12 @@ export class Agent {
     this._consecutiveEmptyTurns = 0;
     this._toolFailStreak = {};
     this._toolFailNoted = new Set();
+  }
+
+  setUserProfile(profileText) {
+    this.userProfile = profileText;
+    // Refresh the system prompt with the new profile
+    this._fullSystemPrompt = this.systemPrompt + (profileText || '');
   }
 
   _push(role, content, opts = {}) {
@@ -923,7 +967,9 @@ export class Agent {
       { type: 'function', function: { name: 'read', description: 'Read file contents. Args: path (string). Returns file content as string.', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and get readable results. Args: query (string).', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'web_fetch', description: 'Fetch a URL and return its readable text. Args: url (string).', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false } } },
-                    { type: 'function', function: { name: 'memory_note', description: 'Remember a durable fact about the USER so you know them in every future session. Use this when you learn something lasting: their name, where they live, their PC/device specs, family (partner/kids/pets), habits, music, sports, a rule they set for you, etc. It is saved to the user profile (memory.md), which you read at the start of each session. Args: text (string) — the fact to remember.', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false } } },
+      { type: 'function', function: { name: 'memory_add', description: 'Save a fact to your memory archive. Use importance 8-10 for permanent profile facts (name, location, family, pets, preferences). Use importance 1-7 for transient working notes. Args: text (string), importance (number 1-10), tags (array of strings).', parameters: { type: 'object', properties: { text: { type: 'string' }, importance: { type: 'number' }, tags: { type: 'array', items: { type: 'string' } } }, required: ['text'], additionalProperties: false } } },
+      { type: 'function', function: { name: 'memory_search', description: 'Search local long-term memory. Args: query (string), limit (optional number). Use when past facts/preferences may be relevant.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'], additionalProperties: false } } },
+      { type: 'function', function: { name: 'recall', description: 'Search Nio\'s long-term memory archive (archive.jsonl) by keyword and return matching saved memories with their date and tags. Use this to answer "what do you remember about X?" or to find earlier context. Args: query (string) — use ONE short keyword (a name or topic); long phrases match little. limit (optional number, default 8).', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'], additionalProperties: false } } },
     ];
 
     const tools = allTools.filter(t => this.enabledTools.includes(t.function.name));
@@ -1096,7 +1142,10 @@ export class Agent {
     if (!impl) return `Unknown tool: ${name}`;
 
     if (name === 'read') return await impl(args, this.workspace);
-    if (name === 'memory_note') return await impl(args, this.userProfile); // → memory.md profile
+    // Memory tools use the MemoryManager instance
+    if (name === 'memory_add' || name === 'memory_search' || name === 'recall') {
+      return await impl(args, this.memory);
+    }
     return await impl(args);
   }
 }

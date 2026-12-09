@@ -5,8 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Agent } from './agent.js';
-import { SessionStore } from './sessions.js';
-import { UserProfile } from './user-memory.js';
+import { MemoryManager } from './memory/memory-manager.js';
 const MAX_SEND_BODY_BYTES = 6 * 1024 * 1024; // ~6 MB text-send cap (Nio is text-only)
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
@@ -107,7 +106,6 @@ function resolveDataDir() {
   for (const dir of candidates) {
     try {
       mkdirSync(dir, { recursive: true });
-      if (existsSync(join(dir, 'sessions.json'))) return dir;
       accessSync(dir, fsConstants.W_OK);
       return dir;
     } catch {}
@@ -117,10 +115,6 @@ function resolveDataDir() {
 
 const DATA_DIR = resolveDataDir();
 
-if (DATA_DIR !== __dirname && existsSync(join(__dirname, 'sessions.json'))) {
-  try { renameSync(join(__dirname, 'sessions.json'), join(DATA_DIR, 'sessions.json')); } catch {}
-}
-
 const LOG_FILE = join(DATA_DIR, 'nio.log');
 try {
   const stats = statSync(LOG_FILE);
@@ -128,10 +122,7 @@ try {
 } catch {}
 
 const ui = new WebUI(broadcast);
-const sessions = new SessionStore(DATA_DIR);
-// Nio's durable, human-readable profile of the user (memory.md). Survives a
-// session reset; read at the start of every session so Nio "knows" them.
-const userProfile = new UserProfile(DATA_DIR);
+const memory = new MemoryManager(join(DATA_DIR, 'memory'));
 
 function isDisplayableMessage(m) {
   if (!m || typeof m !== 'object') return false;
@@ -159,20 +150,36 @@ function resolveSystemPrompt() {
   return 'You are Nio, a warm, gentle, 100% local AI friend.';
 }
 
+// Read the user profile from archive.jsonl — always injected into the system prompt.
+function readUserProfile() {
+  try {
+    // Get high-importance facts (importance >= 8) from the archive
+    const facts = memory.searchByImportance(8);
+    if (facts && facts.length > 0) {
+      return facts.map(f => f.content).join('\n');
+    }
+  } catch {}
+  return '';
+}
+
 const agentConfig = getAgentConfig();
 const agent = new Agent({
   baseUrl: agentConfig.baseUrl,
   apiKey: agentConfig.apiKey,
   modelId: '',
-  systemPrompt: resolveSystemPrompt() + userProfile.toSystemPromptBlock(),
+  systemPrompt: resolveSystemPrompt(),
+  userProfile: readUserProfile(),
   timeoutSeconds: config.agent?.timeoutSeconds || 3600,
   contextWindow: config.agent?.contextWindow || 16384,
   temperature: config.agent?.temperature,
   maxTurns: config.agent?.maxTurns,
   maxTokens: config.agent?.maxTokens,
-  enabledTools: config.tools?.enabled || ['read', 'web_search', 'web_fetch', 'memory_note'],
-  userProfile,
+  enabledTools: config.tools?.enabled || ['read', 'web_search', 'web_fetch', 'memory_add', 'memory_search', 'recall'],
+  memory,
   ui: ui,
+  // After Nio silently saves a personal fact via memory_add, re-read the
+  // profile so the model sees the new facts immediately (no restart needed).
+  onProfileChanged: () => agent.setUserProfile(readUserProfile()),
 });
 
 async function detectModel() {
@@ -253,16 +260,46 @@ function maybeNudge() {
 
 setInterval(maybeNudge, 30 * 1000).unref();
 
-const rawActiveSession = sessions.getActive();
-const activeMessages = visibleMessages(rawActiveSession?.messages || []);
-if (rawActiveSession) {
-  agent.loadMessages(activeMessages);
-  sessions.saveActive(activeMessages);
-  console.log(`session → restored (${activeMessages.length} messages)`);
-} else {
-  sessions.create();
-  console.log('session → new');
+// ── Conversation persistence ─────────────────────────────────────────────
+// Save the current conversation so it survives restarts. No "Sessions" UI —
+// just automatic continuity. "New chat" clears it.
+const CONVERSATION_FILE = join(DATA_DIR, 'current-conversation.json');
+
+function saveCurrentConversation() {
+  try {
+    const msgs = visibleMessages(agent.messages);
+    if (msgs.length === 0) return;
+    writeFileSync(CONVERSATION_FILE, JSON.stringify({ messages: msgs, savedAt: Date.now() }, null, 2), { mode: 0o600 });
+    console.log(`[conversation] saved ${msgs.length} messages`);
+  } catch (err) {
+    console.error('[conversation] save failed:', err?.message || err);
+  }
 }
+
+function loadCurrentConversation() {
+  try {
+    if (!existsSync(CONVERSATION_FILE)) return false;
+    const data = JSON.parse(readFileSync(CONVERSATION_FILE, 'utf8'));
+    if (data.messages && data.messages.length > 0) {
+      agent.loadMessages(data.messages);
+      console.log(`[conversation] loaded ${data.messages.length} messages from previous session`);
+      return true;
+    }
+  } catch (err) {
+    console.error('[conversation] load failed:', err?.message || err);
+  }
+  return false;
+}
+
+function clearCurrentConversation() {
+  try { if (existsSync(CONVERSATION_FILE)) unlinkSync(CONVERSATION_FILE); } catch {}
+}
+
+// Load the previous conversation on startup — automatic continuity, no "Sessions" UI.
+loadCurrentConversation();
+
+// Periodic conversation save — protects against crashes/power loss.
+setInterval(saveCurrentConversation, 30000).unref(); // every 30 seconds
 
 async function runTurn(text, opts = {}) {
   busy = true;
@@ -283,7 +320,7 @@ async function runTurn(text, opts = {}) {
       // Tag lines ([turn], [llama], [web]…) are excluded; plain prose passes
       // through untouched — including lowercase-starting words (the old filter
       // looked like it also ate those, but the on-disk regex never did).
-      if (!/^\[(turn|data|nio|llama|web)\]/.test(t) && !/^(model|session|last client|no clients|client returned)/.test(t) && !/^bye!/.test(t)) {
+      if (!/^\[(turn|data|nio|llama|web|conversation)\]/.test(t) && !/^(model|session|last client|no clients|client returned)/.test(t) && !/^bye!/.test(t)) {
         broadcast({ type: 'token', text: s });
       }
     }
@@ -307,7 +344,7 @@ async function runTurn(text, opts = {}) {
   } finally {
     process.stdout.write = orig;
     busy = false;
-    sessions.saveActive(visibleMessages(agent.messages));
+    saveCurrentConversation();
     if (!paused) broadcast({ type: 'done', messages: visibleMessages(agent.messages).length });
     if (clients.size === 0) scheduleShutdown('turn finished');
   }
@@ -435,15 +472,13 @@ const server = http.createServer(async (req, res) => {
 
     else if (req.method === 'POST' && url.pathname === '/new') {
       if (busy) return sendJson(res, 409, { error: 'agent busy' });
-      // Nio: one session at a time, always fresh — replace (don't archive) the old one.
-      const newSession = sessions.resetToNew();
       agent.reset();
-      // Refresh the profile block: memory_note may have written new facts to
-      // memory.md (or the user edited it by hand) since startup, and the
-      // baked-in prompt is stale after a reset. refresh() re-reads from disk.
-      agent._fullSystemPrompt = resolveSystemPrompt() + userProfile.refresh();
-      broadcast({ type: 'reset', sessionId: newSession.id });
-      sendJson(res, 200, { ok: true, sessionId: newSession.id });
+      clearCurrentConversation();
+      // Refresh the profile block: memory tools may have written new facts to
+      // archive.jsonl since startup, and the baked-in prompt is stale after a reset.
+      agent._fullSystemPrompt = resolveSystemPrompt() + readUserProfile();
+      broadcast({ type: 'reset' });
+      sendJson(res, 200, { ok: true });
     }
     else if (req.method === 'GET' && url.pathname === '/api/window-size') {
       const ws = config.windowSize;
@@ -500,12 +535,11 @@ const server = http.createServer(async (req, res) => {
     }
     else if (req.method === 'GET' && url.pathname === '/state') {
       const model = await detectModel();
-      sendJson(res, 200, { busy, model, messages: visibleMessages(agent.messages).length, contextWindow: agent.contextWindow, maxTokens: agent.maxTokens, sessionId: sessions.getActive()?.id || null });
+      sendJson(res, 200, { busy, model, messages: visibleMessages(agent.messages).length, contextWindow: agent.contextWindow, maxTokens: agent.maxTokens });
     }
     else if (req.method === 'GET' && url.pathname === '/transcript') {
-      const s = sessions.getActive();
-      const msgs = s ? visibleMessages(s.messages) : [];
-      sendJson(res, 200, { messages: msgs, busy, sessionId: s?.id || null });
+      const msgs = visibleMessages(agent.messages);
+      sendJson(res, 200, { messages: msgs, busy });
     }
     else if (req.method === 'GET' && url.pathname === '/api/backend') {
       const b = await getBackend();

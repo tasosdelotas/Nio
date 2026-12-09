@@ -34,8 +34,8 @@ Everything about Nio points at one idea: **the whole friend in one file.**
 - **One file, all of him.** No pieces to assemble, no model to fetch, nothing to wire up. One download, one click, done.
 - **His mind is 100% local.** Your chats, your memory, and Nio himself never leave your machine — no cloud, no accounts, no sign-up. The only time anything goes out is when *you* ask him to look something up: that query goes to the web, just like a browser.
 - **He's his own mind.** No model manager, no hunting for weights. You don't plug a brain into Nio — Nio *is* his own mind.
-- **He remembers you.** A small, plain-text memory holds you — your name, where you live, what you like — so he knows you the moment you're back.
-- **He's gentle by design.** Nio reads, looks things up, and talks. He doesn't write, edit, delete, or run shell commands — the only file he ever writes is his own `memory.md`. He's a friend, not an admin.
+- **He remembers you — forever.** Every detail you share — your name, your family, your hobbies, your stories — lives in one file, one system, forever. Close Nio, reopen it tomorrow: the conversation is still there, and so is everything he knows about you.
+- **He's gentle by design.** Nio reads, looks things up, and talks. He doesn't write, edit, delete, or run shell commands — the only file he ever writes is his own `archive.jsonl` (his memory of you). He's a friend, not an admin.
 
 ---
 
@@ -99,18 +99,26 @@ Everything about Nio points at one idea: **the whole friend in one file.**
 
 ---
 
-## Memory
+## Memory — the new era of "memory forever"
 
-Nio keeps a small, plain-text memory (`memory.md`) of the basics — your name, where you live, your habits, what you like.
+Nio remembers **everything** — not just your name and location, but every detail you share: your family, your hobbies, your stories, your preferences. All of it lives in one file (`archive.jsonl`), one system, forever.
 
-It's a **real file, and it's yours.** You can open it, read it, and edit it any time. Tell Nio *"remember that I live in Athens"* and it's there next time, even after a fresh chat.
+**How it works:**
+- Tell Nio something about yourself — he saves it quietly (no announcements, no "let me save that" spam)
+- Close Nio, reopen it the next day — the conversation is still there, and so is everything he remembers about you
+- Ask him "what do you know about me?" — he'll tell you everything, in seconds
+- Ask him about past conversations — he remembers what you talked about, even if it wasn't in his core profile
+
+**It's your memory.** The file is plain text, on your machine. You can open it, read it, edit it, or delete it anytime. Nio never phones home — everything stays local.
+
+**One continuous conversation.** Nio doesn't have a session list or archive browser. He keeps one ongoing conversation with you. If you want a fresh start, click "+ New chat" — but he'll still remember everything about you from before.
 
 ---
 
 ## Privacy & safety
 
 - **100% local AI.** The model, your chats, and your memory never leave your PC. Two things can go out if you use them: a web search (when you ask him to look something up — that query goes to the web, like any browser), and voice — dictation 🔊 and speech use your *browser's* speech services (Edge/Chrome), which may send audio to the cloud; turn voice off for fully offline use.
-- **Read-only.** Nio reads files but never writes, edits, or deletes anything on your system — except his own `memory.md`. No shell, no `sudo`.
+- **Read-only.** Nio reads files but never writes, edits, or deletes anything on your system — except his own `archive.jsonl` (his memory of you). No shell, no `sudo`.
 - **No network.** The server binds to `127.0.0.1` only — nothing about Nio is reachable from outside your machine.
 - **No accounts, no telemetry.** There's nothing to sign in to and nothing Nio phones home.
 

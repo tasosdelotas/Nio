@@ -184,7 +184,7 @@ if [ "$DIR" != "$DEST" ]; then
   fi
   # Everything web.js reads at module load / boot — a half-broken copy must be
   # caught HERE, not as an opaque crash on first launch.
-  for REQUIRED in web.js agent.js llama-backend.js sessions.js user-memory.js nio config.json system-prompt.md web/index.html web/live-tts.js; do
+  for REQUIRED in web.js agent.js llama-backend.js memory/memory-manager.js nio config.json system-prompt.md web/index.html web/live-tts.js; do
     if [ ! -f "$DEST/$REQUIRED" ]; then
       echo "ERROR: $DEST/$REQUIRED is missing after install — the copy may be incomplete."
       echo "       Re-run from the source folder:  bash $DIR/install.sh"
@@ -212,8 +212,19 @@ fi
 # ── Desktop Entries (Runs when DIR == DEST) ─────────────────────────────────
 [ -f "$DIR/web.js" ] || { echo "ERROR: app not found in $DIR"; exit 1; }
 
+# Try to find the Desktop directory using xdg-user-dir, then fall back to common locations
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
 if [ -z "$DESKTOP_DIR" ] || [ ! -d "$DESKTOP_DIR" ]; then
+  # Try common Desktop directory names
+  for d in "$HOME/Desktop" "$HOME/桌面" "$HOME/Bureaucratic"; do
+    if [ -d "$d" ]; then
+      DESKTOP_DIR="$d"
+      break
+    fi
+  done
+fi
+# If still not found, use $HOME/Desktop as last resort
+if [ -z "$DESKTOP_DIR" ]; then
   DESKTOP_DIR="$HOME/Desktop"
 fi
 
@@ -277,7 +288,7 @@ Comment=Nio — your local AI friend
 Exec=$EXEC_PATH
 $([ -n "$ICON_PATH" ] && echo "Icon=$ICON_PATH")
 Terminal=false
-Categories=Development;Network;Utility;
+Categories=Utility;
 StartupWMClass=nio
 EOF
   chmod +x "$DESKTOP_DIR/nio.desktop"
@@ -297,7 +308,7 @@ Comment=Nio — your local AI friend
 Exec=$EXEC_PATH
 $([ -n "$ICON_PATH" ] && echo "Icon=$ICON_PATH")
 Terminal=false
-Categories=Development;Network;Utility;
+Categories=Utility;
 StartupWMClass=nio
 EOF
   chmod +x "$HOME/.local/share/applications/nio.desktop"
@@ -310,7 +321,13 @@ EOF
   echo "App menu entry installed."
 fi
 
-echo "Done. Start Nio with: $DIR/nio"
+echo ""
+echo "========================================"
+echo "  Nio Installation Complete!"
+echo "========================================"
+echo ""
+echo "Start Nio with: $DIR/nio"
+echo ""
 
 if command -v notify-send >/dev/null 2>&1; then
   if [ -n "$ICON_PATH" ]; then
@@ -321,4 +338,10 @@ if command -v notify-send >/dev/null 2>&1; then
     notify-send "Nio Installation Complete" \
                 "Nio has been installed successfully! Click the Nio icon to start."
   fi
+fi
+
+# Pause if running from a terminal so the user can see the completion message
+if [ -t 1 ]; then
+  echo ""
+  read -p "Press Enter to close this window..."
 fi
