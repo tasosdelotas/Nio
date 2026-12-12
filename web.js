@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Agent } from './agent.js';
 import { MemoryManager } from './memory/memory-manager.js';
+import { summarizeTurn } from './memory/summarizer.js';
 const MAX_SEND_BODY_BYTES = 6 * 1024 * 1024; // ~6 MB text-send cap (Nio is text-only)
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
@@ -338,6 +339,35 @@ async function runTurn(text, opts = {}) {
     if (opts?.internal) agent._push('user', text, { internal: true });
     await agent.run(text);
     console.log(`[turn] ok in ${((Date.now() - turnStart) / 1000).toFixed(1)}s`);
+
+    // ── Memory Forever safety net (background, zero latency) ──
+    // Runs AFTER Nio's response. Catches durable facts he MISSED
+    // to save via memory_add. He remains the primary memory keeper;
+    // this is the silent safety net. Fire-and-forget — never blocks the turn.
+    if (!paused) {
+      const baseUrl = `http://localhost:${config.llamaCpp?.port || 8080}`;
+      summarizeTurn(text, memory, async (prompt, opts) => {
+        const resp = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: prompt }],
+            stream: false,
+            temperature: opts.temperature ?? 0.1,
+            max_tokens: opts.maxTokens ?? 400,
+          }),
+        });
+        if (!resp.ok) return '';
+        const j = await resp.json();
+        return j.choices?.[0]?.message?.content || '';
+      }).then(result => {
+        if (result.saved > 0) {
+          console.log(`[summarizer] saved ${result.saved} fact(s) from turn`);
+        }
+      }).catch(e => {
+        console.error(`[summarizer] error: ${e.message}`);
+      });
+    }
   } catch (err) {
     if (err.name === 'AbortError') { paused = true; broadcast({ type: 'paused' }); }
     else { console.error(`[turn] FAILED:\n${err?.stack || err}`); broadcast({ type: 'error', text: err?.message || String(err) }); }
